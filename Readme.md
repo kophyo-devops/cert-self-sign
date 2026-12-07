@@ -1,402 +1,333 @@
-# Reusable Self-Signed TLS Certificate Guide
+# Self-Signed SSL/TLS Certificate — Manual Configuration Guide
 
-Ubuntu / Debian • OpenSSL 3.x • Bash
+> Ubuntu / Debian · OpenSSL · Reusable for any service
 
-Service တစ်ခုချင်းစီအတွက် SSL/TLS certificate ထုတ်ရာမှာ command တွေ ပြန်ရေးနေစရာမလိုအောင် reusable script တစ်ခု တည်ဆောက်ထားမယ်။ Nginx, HAProxy, API Server, Database စတဲ့ TLS server တွေအတွက် သုံးနိုင်တယ်။ Certificate ထုတ်တဲ့အပိုင်းက Nginx installation နဲ့ သီးခြားဖြစ်ပြီး service တစ်ခုခုကို install လုပ်ထားဖို့ မလိုပါ။
+## ရည်ရွယ်ချက်
 
-> ဒီ guide က direct self-signed **server certificate** ထုတ်ဖို့ ဖြစ်ပါတယ်။ Internal Root CA / Intermediate CA တည်ဆောက်တဲ့ guide မဟုတ်ပါ။ Internet-facing production service အတွက် public CA သို့မဟုတ် သက်ဆိုင်ရာ infrastructure က trust လုပ်ထားတဲ့ CA ကို အသုံးပြုပါ။
+Self-Signed SSL/TLS Certificate ထုတ်ခြင်းကို Nginx Installation နှင့် သီးခြားလုပ်ဆောင်ရန် ဖြစ်ပါသည်။ Nginx ကို Remove သို့မဟုတ် Reinstall လုပ်သည့်အခါ Certificate Directory ကို မဖျက်ထားပါက ရှိပြီးသား Certificate နှင့် Private Key ကို ပြန်လည်အသုံးပြုနိုင်ပါသည်။
 
-## 1. Configuration Standard
+မည်သည့် Application၊ API Server သို့မဟုတ် Internal Service အတွက်မဆို Certificate Name၊ Domain Name နှင့် IP Address ကို ပြောင်းလဲသတ်မှတ်၍ ဤ Guide ကို ပြန်သုံးနိုင်ပါသည်။
 
-| Item | Default / Design |
-| --- | --- |
-| Certificate storage | `/etc/ssl/local-certs/<certificate-name>/` |
-| Certificate file | `server.crt` (PEM) |
-| Private key file | `server.key` (PEM) |
-| Key algorithm | RSA 3072-bit |
-| Signature | SHA-256 |
-| Validity | 365 days (configurable: 1–3650 days) |
-| Identity | DNS / IPv4 / IPv6 Subject Alternative Names (SAN) |
-| Certificate purpose | TLS server authentication (`serverAuth`) |
-| CA capability | Disabled (`CA:FALSE`) |
-| Private key permission | `600`, `root:root` |
-| Certificate permission | `644`, `root:root` |
-| Existing certificate | Never overwrite automatically |
+Script တစ်ခု Install လုပ်ရန် မလိုပါ။ အောက်ပါ Command များကို အစဉ်လိုက် Terminal တစ်ခုတည်းတွင် Run ပါ။
 
-Directory structure:
+## 1. Certificate Directory Structure
+
+Certificate များကို `/etc/nginx/ssl/` အောက်တွင် မထားဘဲ `/etc/ssl/local-certs/` အောက်တွင် Service တစ်ခုချင်းစီအတွက် Directory ခွဲထားပါမည်။
 
 ```text
-/etc/ssl/local-certs/
-├── api-dev/
-│   ├── server.crt
-│   └── server.key
-├── database-uat/
-│   ├── server.crt
-│   └── server.key
-└── internal-portal/
-    ├── server.crt
-    └── server.key
+/etc/ssl/
+└── local-certs/
+    ├── <certificate-name>/
+    │   ├── server.crt
+    │   └── server.key
+    └── <another-certificate-name>/
+        ├── server.crt
+        └── server.key
 ```
 
-Certificate Name က folder name ဖြစ်ပြီး DNS name နဲ့ တူဖို့ မလိုပါ။ Service တစ်ခုချင်းစီအတွက် key pair သီးခြားထုတ်ပါ။
+| File | Description |
+|---|---|
+| `server.crt` | SSL/TLS Certificate — Client များထံ Trust အတွက် ဖြန့်ဝေနိုင်သည်။ |
+| `server.key` | Private Key — လျှို့ဝှက်ထားရန် လိုအပ်သည်။ |
 
-## 2. Prerequisites (One-Time Setup)
+## 2. OpenSSL Installation
 
 ```bash
 sudo apt update
-sudo apt install -y openssl ca-certificates curl
+sudo apt install openssl -y
+```
+
+Version စစ်ပါ။
+
+```bash
 openssl version
 ```
 
-OpenSSL 3.x နဲ့ Bash 5.x ရှိတဲ့ Ubuntu / Debian system အတွက် ရေးထားပါတယ်။
-
-IP နဲ့ hostname စစ်ချင်ရင်:
+Certificate သိမ်းမည့် Parent Directory ဆောက်ပါ။
 
 ```bash
-hostname -f
+sudo install -d -o root -g root -m 755 /etc/ssl/local-certs
+```
+
+## 3. Certificate Name, Domain Name နှင့် Server IP သတ်မှတ်ခြင်း
+
+Server IP Address ကို အရင်စစ်ပါ။
+
+```bash
 ip -br -4 addr
-ip -br -6 addr
 ```
 
-Certificate ထဲမှာ ထည့်ရမယ့် IP / DNS ဟာ **Client က တကယ်ခေါ်မယ့် TLS endpoint** ဖြစ်ရပါမယ်။ Reverse proxy ရှိရင် client က အသုံးပြုမယ့် domain သို့မဟုတ် VIP ကို ထည့်ပါ။
-
-## 3. Install the Reusable Script (One Time Only)
-
-အောက်က code block တစ်ခုလုံးကို terminal မှာ copy/paste လုပ်ပါ။ Script ကို `/usr/local/sbin/create-self-signed-cert` အဖြစ် သိမ်းပေးပါမယ်။
-
-> Script file ရှိပြီးသားဆိုရင် အောက်က `tee` command က script ကို အစားထိုးမှာ ဖြစ်ပါတယ်။ လက်ရှိ script ကို update လုပ်ချင်မှသာ ပြန် run ပါ။ ထုတ်ထားပြီးသား certificate/key တွေကို script က overwrite မလုပ်ပါ။
+Certificate ထုတ်မည့် Service အတွက် အောက်ပါ Information များ ထည့်ပါ။
 
 ```bash
-sudo tee /usr/local/sbin/create-self-signed-cert >/dev/null <<'BASH'
-#!/usr/bin/env bash
-set -euo pipefail
-umask 077
-
-BASE_DIR=/etc/ssl/local-certs
-
-fail() {
-    printf 'ERROR: %s\n' "$*" >&2
-    exit 1
-}
-
-[[ $EUID -eq 0 ]] || fail "Run with sudo."
-command -v openssl >/dev/null || fail "OpenSSL is not installed."
-
-printf '\n=== Self-Signed TLS Certificate Generator ===\n\n'
-read -r -p 'Certificate name (e.g. api-dev): ' NAME
-[[ $NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] ||
-    fail "Use 1-64 letters, numbers, hyphens or underscores."
-
-DEST="$BASE_DIR/$NAME"
-[[ ! -e $DEST && ! -L $DEST ]] ||
-    fail "Already exists: $DEST. Choose a new name."
-
-read -r -p 'DNS names (space-separated, Enter to skip): ' -a DNS_NAMES
-read -r -p 'IP addresses (space-separated, Enter to skip): ' -a IP_ADDRS
-read -r -p 'Validity in days [365]: ' DAYS
-DAYS=${DAYS:-365}
-[[ $DAYS =~ ^[1-9][0-9]{0,3}$ ]] && (( DAYS <= 3650 )) ||
-    fail "Validity must be 1-3650 days."
-
-SAN_ITEMS=()
-DNS_LABEL='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-DNS_PATTERN="^${DNS_LABEL}(\.${DNS_LABEL})*$"
-
-for DNS in "${DNS_NAMES[@]}"; do
-    [[ ${#DNS} -le 253 && $DNS =~ $DNS_PATTERN ]] ||
-        fail "Invalid DNS name: $DNS (no URL, port or wildcard)."
-    [[ ! $DNS =~ ^[0-9.]+$ ]] ||
-        fail "Enter IP addresses in the IP field: $DNS"
-    SAN_ITEMS+=("DNS:$DNS")
-done
-
-for IP in "${IP_ADDRS[@]}"; do
-    [[ $IP =~ ^[0-9a-fA-F:.]+$ ]] ||
-        fail "Invalid IP input: $IP (no CIDR, brackets or port)."
-    # OpenSSL validates the actual IPv4/IPv6 syntax during generation.
-    SAN_ITEMS+=("IP:$IP")
-done
-
-(( ${#SAN_ITEMS[@]} > 0 )) || fail "At least one DNS name or IP is required."
-
-CN=${DNS_NAMES[0]:-${IP_ADDRS[0]:-}}
-# X.509 Common Name is limited to 64 characters. SAN keeps the full identity.
-if (( ${#CN} > 64 )); then CN=$NAME; fi
-SAN=$(IFS=,; printf '%s' "${SAN_ITEMS[*]}")
-
-printf '\nCertificate name : %s\nCommon name      : %s\nSAN              : %s\nValidity         : %s days\nOutput           : %s\n' \
-    "$NAME" "$CN" "$SAN" "$DAYS" "$DEST"
-read -r -p 'Generate certificate? [y/N]: ' CONFIRM
-[[ $CONFIRM == y || $CONFIRM == Y ]] || { echo 'Cancelled.'; exit 0; }
-
-install -d -o root -g root -m 0755 "$BASE_DIR"
-STAGE=$(mktemp -d "$BASE_DIR/.${NAME}.XXXXXX")
-trap 'rm -rf -- "$STAGE"' EXIT
-
-openssl req -x509 -newkey rsa:3072 -sha256 \
-    -days "$DAYS" -noenc \
-    -keyout "$STAGE/server.key" \
-    -out "$STAGE/server.crt" \
-    -subj "/CN=$CN" \
-    -addext "subjectAltName=$SAN" \
-    -addext 'basicConstraints=critical,CA:FALSE' \
-    -addext 'keyUsage=critical,digitalSignature,keyEncipherment' \
-    -addext 'extendedKeyUsage=serverAuth'
-
-chmod 600 "$STAGE/server.key"
-chmod 644 "$STAGE/server.crt"
-chown root:root "$STAGE/server.key" "$STAGE/server.crt"
-
-# Verify the certificate and its intended usage.
-openssl verify -check_ss_sig -purpose sslserver \
-    -CAfile "$STAGE/server.crt" "$STAGE/server.crt"
-
-# Verify all requested DNS and IP identities.
-for DNS in "${DNS_NAMES[@]}"; do
-    openssl verify -purpose sslserver -verify_hostname "$DNS" \
-        -CAfile "$STAGE/server.crt" "$STAGE/server.crt"
-done
-for IP in "${IP_ADDRS[@]}"; do
-    openssl verify -purpose sslserver -verify_ip "$IP" \
-        -CAfile "$STAGE/server.crt" "$STAGE/server.crt"
-done
-
-# Confirm that the certificate and private key form a matching pair.
-CERT_PUB=$(openssl x509 -in "$STAGE/server.crt" -pubkey -noout)
-KEY_PUB=$(openssl pkey -in "$STAGE/server.key" -pubout)
-[[ $CERT_PUB == "$KEY_PUB" ]] || fail "Certificate/key mismatch."
-
-# Publish only verified files; refuse to overwrite an existing directory.
-chmod 755 "$STAGE"
-mv -T --no-clobber -- "$STAGE" "$DEST"
-[[ ! -e $STAGE ]] || fail "Destination already exists: $DEST"
-trap - EXIT
-
-printf '\nSUCCESS\nCertificate: %s/server.crt\nPrivate key: %s/server.key\n\n' "$DEST" "$DEST"
-openssl x509 -in "$DEST/server.crt" -noout \
-    -subject -issuer -dates -ext subjectAltName -fingerprint -sha256
-BASH
-
-sudo chown root:root /usr/local/sbin/create-self-signed-cert
-sudo chmod 755 /usr/local/sbin/create-self-signed-cert
-sudo bash -n /usr/local/sbin/create-self-signed-cert
+read -rp "Certificate Name: " CERT_NAME
+read -rp "Domain Name: " CERT_DNS
+read -rp "Server IP: " CERT_IP
 ```
 
-`bash -n` က output မထွက်ဘဲ exit code `0` ပြန်ရင် shell syntax မှန်ပါတယ်။
+ဥပမာ —
 
-## 4. Generate a Certificate (Every Time You Need One)
+| Input | Example |
+|---|---|
+| Certificate Name | `api-dev` |
+| Domain Name | `api.example.internal` |
+| Server IP | `192.0.2.10` |
 
-နောက်တစ်ခါ certificate ထုတ်ချင်ရင် command တစ်ကြောင်းပဲ Run ပါ။
+Certificate Name တွင် စာလုံး၊ ဂဏန်း၊ hyphen (`-`) နှင့် underscore (`_`) သာ အသုံးပြုပါ။ Space၊ `/` နှင့် `..` မထည့်ပါနှင့်။ Domain Name တွင် `https://`၊ Port သို့မဟုတ် URL Path မထည့်ပါနှင့်။ Server IP သည် Client က အသုံးပြုမည့် တကယ့် IP ဖြစ်ရပါမည်။ ဥပမာ IP နှင့် Domain ကို တိုက်ရိုက်မသုံးဘဲ မိမိတန်ဖိုးများ ထည့်ပါ။
+
+Certificate Directory ကို သတ်မှတ်ပါ။
 
 ```bash
-sudo /usr/local/sbin/create-self-signed-cert
+CERT_DIR="/etc/ssl/local-certs/${CERT_NAME}"
 ```
 
-### Example A — Domain + IP
-
-```text
-Certificate name (e.g. api-dev): api-dev
-DNS names (space-separated, Enter to skip): api.example.internal api-alt.example.internal
-IP addresses (space-separated, Enter to skip): 192.0.2.10 127.0.0.1
-Validity in days [365]: 365
-Generate certificate? [y/N]: y
-```
-
-> `192.0.2.10` နဲ့ `example.internal` တွေက example အတွက်သာ ဖြစ်ပါတယ်။ ကိုယ်ပိုင် server / VIP / DNS name နဲ့ အစားထိုးပါ။ `127.0.0.1` ကို client က localhost IP နဲ့ TLS ခေါ်မယ်ဆိုမှ ထည့်ပါ။
-
-Result:
-
-```text
-SUCCESS
-Certificate: /etc/ssl/local-certs/api-dev/server.crt
-Private key: /etc/ssl/local-certs/api-dev/server.key
-```
-
-### Example B — IP Only
-
-```text
-Certificate name (e.g. api-dev): database-uat
-DNS names (space-separated, Enter to skip): [Press Enter]
-IP addresses (space-separated, Enter to skip): 192.0.2.20
-Validity in days [365]: [Press Enter]
-Generate certificate? [y/N]: y
-```
-
-### Example C — Domain Only
-
-```text
-Certificate name (e.g. api-dev): internal-portal
-DNS names (space-separated, Enter to skip): portal.example.internal
-IP addresses (space-separated, Enter to skip): [Press Enter]
-Validity in days [365]: [Press Enter]
-Generate certificate? [y/N]: y
-```
-
-`[Press Enter]` ဆိုတဲ့စာသားကို မရိုက်ပါနဲ့။ Enter ခေါက်ဖို့ ဆိုလိုတာပါ။ DNS နဲ့ IP နှစ်ခုလုံးကို ချန်ထားလို့ မရပါ။ Multiple values တွေကို space နဲ့ ခွဲထည့်ပါ။ `https://`, `/path`, `:443`, CIDR နဲ့ wildcard DNS တွေ မထည့်ပါနဲ့။
-
-## 5. Certificate Verification
-
-အောက်ပါ example မှာ `api-dev` ကို သုံးထားပါတယ်။ ကိုယ်ထုတ်ထားတဲ့ Certificate Name နဲ့ ပြောင်းပါ။
+သတ်မှတ်ထားသော Information များ မှန်ကန်ကြောင်း ပြန်စစ်ပါ။
 
 ```bash
-CERT_NAME=api-dev
-CERT_DIR="/etc/ssl/local-certs/$CERT_NAME"
-CERT="$CERT_DIR/server.crt"
-KEY="$CERT_DIR/server.key"
+echo "Certificate Name: ${CERT_NAME}"
+echo "Domain Name: ${CERT_DNS}"
+echo "Server IP: ${CERT_IP}"
+echo "Certificate Directory: ${CERT_DIR}"
 ```
 
-### 5.1 Check file permissions
+Certificate Directory ဆောက်ပါ။
 
 ```bash
-sudo ls -lah "$CERT_DIR"
+sudo install -d -o root -g root -m 700 "${CERT_DIR}"
 ```
 
-Expected permissions:
+```bash
+sudo ls -lah "${CERT_DIR}"
+```
+
+> **သတိပြုရန်:** `server.crt` သို့မဟုတ် `server.key` ရှိပြီးသားဆိုရင် နောက်အဆင့်ကို မလုပ်သေးပါနှင့်။ Certificate အသစ်ထုတ်ရန် နာမည်အသစ်သတ်မှတ်ပါ၊ သို့မဟုတ် ရှိပြီးသား Certificate နှင့် Key ကို လုံခြုံစွာ Backup လုပ်ပြီး Rotation အဖြစ် ဆောင်ရွက်ပါ။ Shell အသစ်ဖွင့်လျှင် အထက်ပါ Variable များကို ပြန်သတ်မှတ်ရန် လိုပါသည်။
+
+## 4. Self-Signed Certificate ထုတ်ခြင်း
+
+Domain Name နှင့် IP Address နှစ်မျိုးလုံးဖြင့် အသုံးပြုနိုင်ရန် `subjectAltName` (SAN) ထည့်ပြီး Certificate ထုတ်ပါ။
+
+```bash
+sudo openssl req -x509 \
+    -newkey rsa:3072 \
+    -sha256 \
+    -days 365 \
+    -noenc \
+    -keyout "${CERT_DIR}/server.key" \
+    -out "${CERT_DIR}/server.crt" \
+    -subj "/CN=${CERT_DNS}" \
+    -addext "subjectAltName=DNS:${CERT_DNS},DNS:localhost,IP:${CERT_IP},IP:127.0.0.1" \
+    -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+    -addext "extendedKeyUsage=serverAuth"
+```
+
+| Configuration | Value |
+|---|---|
+| Algorithm | RSA |
+| Key Size | 3072 bits |
+| Signature | SHA-256 |
+| Validity | 365 days |
+| Certificate Type | Self-Signed X.509 |
+| Purpose | TLS Server Authentication |
+| Basic Constraints | CA:FALSE |
+| SAN | Domain Name, IP Address, localhost, 127.0.0.1 |
+
+Certificate သက်တမ်း ပြောင်းချင်ပါက `-days 365` နေရာတွင် လိုအပ်သည့် ရက်အရေအတွက် ထည့်နိုင်ပါသည်။
+
+`subjectAltName (SAN)` သည် Client က HTTPS ဖြင့် ခေါ်သည့် Domain Name သို့မဟုတ် IP Address နှင့် Certificate Identity ကိုက်ညီကြောင်း စစ်ဆေးရန် အသုံးပြုပါသည်။
+
+`-noenc` သည် Private Key ကို Passphrase မပါဘဲ ထုတ်ပေးခြင်း ဖြစ်သည်။ Service က unattended restart လုပ်နိုင်သော်လည်း Private Key File ကို Permission နှင့် Backup Security ဖြင့် ကာကွယ်ရန် လိုအပ်သည်။
+
+> OpenSSL 1.1.1 တွင် `-noenc` အစား `-nodes` ကို သုံးပါ။ အထက်ပါ Command ကို OpenSSL 3.x အတွက် ရေးထားပါသည်။
+
+### SAN ကို လိုအပ်သလို ပြောင်းသုံးခြင်း (Optional)
+
+အထက်ပါ Command တွင် `-subj` နှင့် `-addext "subjectAltName=..."` အပိုင်းကိုသာ လိုအပ်သလို ပြင်နိုင်ပါသည်။ မသုံးမည့် DNS/IP တန်ဖိုးများကို မထည့်ပါနှင့်။
+
+**Domain Name only**
+
+```bash
+-subj "/CN=${CERT_DNS}" \
+-addext "subjectAltName=DNS:${CERT_DNS}"
+```
+
+**IP Address only**
+
+```bash
+-subj "/CN=${CERT_IP}" \
+-addext "subjectAltName=IP:${CERT_IP}"
+```
+
+**Multiple Domain Names / IP Addresses**
+
+```bash
+-subj "/CN=api.example.internal" \
+-addext "subjectAltName=DNS:api.example.internal,DNS:api-uat.example.internal,IP:192.0.2.10,IP:192.0.2.11"
+```
+
+ဤ Code Blocks များသည် Command အပြည့်အစုံ မဟုတ်ပါ။ အထက်ပါ `openssl req` Command ၏ သက်ဆိုင်ရာ Options နှစ်ခုကို အစားထိုးသုံးရန် ဥပမာများ ဖြစ်ပါသည်။ တခြား Options များကို မပြောင်းဘဲ ထားနိုင်ပါသည်။
+
+## 5. File Permission သတ်မှတ်ခြင်း
+
+Certificate နှင့် Private Key ကို root ပိုင်ဆိုင်မှုဖြင့် သိမ်းဆည်းပါ။
+
+```bash
+sudo chown root:root "${CERT_DIR}/server.key"
+sudo chown root:root "${CERT_DIR}/server.crt"
+
+sudo chmod 600 "${CERT_DIR}/server.key"
+sudo chmod 644 "${CERT_DIR}/server.crt"
+sudo chmod 700 "${CERT_DIR}"
+```
+
+Permission စစ်ပါ။
+
+```bash
+sudo ls -lah "${CERT_DIR}/"
+```
+
+Expected Permission (အရေးကြီးသော အပိုင်း) —
 
 ```text
 -rw-r--r-- root root server.crt
 -rw------- root root server.key
 ```
 
-### 5.2 Check issuer, subject, validity, SAN and fingerprint
+Directory Permission —
 
 ```bash
-openssl x509 -in "$CERT" -noout \
-    -subject -issuer -dates -ext subjectAltName -fingerprint -sha256
+sudo ls -ld "${CERT_DIR}"
 ```
 
-Expected: Subject / Issuer တူပြီး တကယ်ခေါ်မယ့် domain / IP တွေ SAN ထဲမှာ ပါရမယ်။ Validity date မှန်ရမယ်။
+```text
+drwx------ root root ... <certificate-name>
+```
 
-### 5.3 Verify certificate signature and TLS purpose
+ဤ Permission များသည် root ဖြင့် Certificate ဖတ်နိုင်သော Host-based Nginx ကဲ့သို့ Service အတွက် ဖြစ်ပါသည်။ Non-root Service သို့မဟုတ် Container သို့ တိုက်ရိုက်အသုံးပြုမည်ဆိုလျှင် သက်ဆိုင်ရာ Service Account အတွက်သာ လိုအပ်သည့် Read/Traverse Permission သီးခြားသတ်မှတ်ပါ။ Private Key ကို `644` သို့မဟုတ် `777` မပေးပါနှင့်။
+
+## 6. Certificate Information စစ်ဆေးခြင်း
+
+### 6.1. Certificate Details
 
 ```bash
-openssl verify -check_ss_sig -purpose sslserver -CAfile "$CERT" "$CERT"
+sudo openssl x509 \
+    -in "${CERT_DIR}/server.crt" \
+    -noout \
+    -subject \
+    -issuer \
+    -dates \
+    -ext subjectAltName
 ```
 
-Expected: `.../server.crt: OK`။ ဒါက certificate ကို explicit trust ပေးပြီး စစ်တာပါ။ OS / browser က အလိုအလျောက် trust ဖြစ်ပြီလို့ မဆိုလိုပါ။
+စစ်ဆေးရန် —
 
-### 5.4 Verify hostname or IP
+- Subject နှင့် Issuer — Self-Signed ဖြစ်သောကြောင့် တူညီရမည်။
+- `notBefore` နှင့် `notAfter` — Certificate သက်တမ်း။
+- `X509v3 Subject Alternative Name` — လိုအပ်သော DNS နှင့် IP Address များ ပါရမည်။
+
+### 6.2. Certificate Verification
 
 ```bash
-openssl verify -purpose sslserver \
-    -verify_hostname api.example.internal -CAfile "$CERT" "$CERT"
-
-openssl verify -purpose sslserver \
-    -verify_ip 192.0.2.10 -CAfile "$CERT" "$CERT"
+sudo openssl verify \
+    -check_ss_sig \
+    -purpose sslserver \
+    -CAfile "${CERT_DIR}/server.crt" \
+    "${CERT_DIR}/server.crt"
 ```
 
-Expected: `OK`။ မိမိ SAN ထဲထည့်ခဲ့တဲ့ identity ကို အသုံးပြုပါ။ DNS only ဆို DNS command ပဲ လိုပါတယ်။ IP only ဆို IP command ပဲ လိုပါတယ်။
+Expected Output —
 
-### 5.5 Verify private key matches certificate
+```text
+/etc/ssl/local-certs/<certificate-name>/server.crt: OK
+```
+
+### 6.3. Domain Name Verification
 
 ```bash
-openssl x509 -in "$CERT" -pubkey -noout | sha256sum
-sudo openssl pkey -in "$KEY" -pubout | sha256sum
+sudo openssl verify \
+    -purpose sslserver \
+    -verify_hostname "${CERT_DNS}" \
+    -CAfile "${CERT_DIR}/server.crt" \
+    "${CERT_DIR}/server.crt"
 ```
 
-Expected: SHA-256 hash နှစ်ခု အတူတူ ဖြစ်ရမယ်။ Private key အကြောင်းအရာကို terminal မှာ မထုတ်ပြပါ။
-
-### 5.6 Check expiry within 30 days
+### 6.4. IP Address Verification
 
 ```bash
-openssl x509 -in "$CERT" -noout -enddate
-
-if openssl x509 -in "$CERT" -noout -checkend 2592000; then
-    echo 'OK: Valid for more than 30 days.'
-else
-    echo 'WARNING: Expires within 30 days or certificate check failed.'
-fi
+sudo openssl verify \
+    -purpose sslserver \
+    -verify_ip "${CERT_IP}" \
+    -CAfile "${CERT_DIR}/server.crt" \
+    "${CERT_DIR}/server.crt"
 ```
 
-## 6. Use in Services (Later)
+Domain/IP Verification တွင် သက်ဆိုင်ရာ SAN ပါဝင်ပါက `OK` ပြရပါမည်။ Domain-only သို့မဟုတ် IP-only Certificate ဖြစ်လျှင် သက်ဆိုင်သည့် Verification ကိုသာ Run ပါ။
 
-Nginx installation လုပ်တဲ့အခါ certificate ထပ်ထုတ်ဖို့ မလိုပါ။ TLS server configuration ထဲမှာ ထုတ်ထားတဲ့ path ကိုပဲ အသုံးပြုပါ။
+### 6.5. Certificate Expiry Check
 
-Example Nginx directives (inside a `server` block):
+```bash
+sudo openssl x509 \
+    -in "${CERT_DIR}/server.crt" \
+    -noout -enddate
+```
+
+နောက်ရက် 30 အတွင်း Expire ဖြစ်မဖြစ် စစ်ရန် —
+
+```bash
+sudo openssl x509 \
+    -in "${CERT_DIR}/server.crt" \
+    -noout -checkend 2592000
+```
+
+## 7. နောက်ပိုင်း Nginx မှာ အသုံးပြုမည့် Path
+
+Nginx Configuration တွင် အောက်ပါအတိုင်း Certificate File နှင့် Private Key File ကို ရည်ညွှန်းနိုင်ပါသည်။
+
+```nginx
+ssl_certificate     /etc/ssl/local-certs/<certificate-name>/server.crt;
+ssl_certificate_key /etc/ssl/local-certs/<certificate-name>/server.key;
+```
+
+ဥပမာ Certificate Name ကို `api-dev` သတ်မှတ်ခဲ့ပါက —
 
 ```nginx
 ssl_certificate     /etc/ssl/local-certs/api-dev/server.crt;
 ssl_certificate_key /etc/ssl/local-certs/api-dev/server.key;
 ```
 
-ဒီ guide မှာ Nginx install / configuration / reload မလုပ်ပါ။ Nginx သီးသန့် setup guide နဲ့ ဆက်လုပ်ပါ။ Nginx ကို root master process နဲ့ run တဲ့ ပုံမှန် setup မှာ root-only key ကို ဖတ်နိုင်ပါတယ်။
+`<certificate-name>` နေရာကို တကယ်သတ်မှတ်ထားသည့် Directory Name ဖြင့် အစားထိုးရပါမည်။ Bash Variable ကို Nginx Configuration ထဲသို့ တိုက်ရိုက် Copy မထည့်ပါနှင့်။
 
-Docker / PostgreSQL / non-root service တွေမှာ certificate သုံးရင် service-specific owner / group / read-only mount စနစ်ကို သီးသန့်စီစဉ်ပါ။ Root-only key ကို service ဖတ်မရရင် `chmod 777` သို့မဟုတ် `chmod 644` လုပ်ပြီး ဖြေရှင်းတာမျိုး မလုပ်ပါနဲ့။
+အခုအဆင့်တွင် Nginx Installation နှင့် Configuration လုပ်ရန် မလိုသေးပါ။ Certificate နှင့် Key ထုတ်၍ စစ်ဆေးပြီး သီးခြားသိမ်းထားရုံသာ ဖြစ်ပါသည်။
 
-## 7. Client Trust & HTTPS Test (After Service Setup)
+## 8. Client Trust
 
-Self-signed certificate သည် OS / browser / application အားလုံးက အလိုအလျောက် trust မလုပ်ပါ။ Client ထံ `server.crt` ကို secure channel ဖြင့် ပေးပြီး fingerprint ကို ယုံကြည်ရတဲ့ channel ကနေ တိုက်စစ်ပါ။ `server.key` ကို client ဆီ မပေးရပါ။
+Self-Signed Certificate သည် Public CA မှ Sign လုပ်ထားခြင်း မဟုတ်သဖြင့် Browser သို့မဟုတ် Application က အလိုအလျောက် Trust လုပ်မည် မဟုတ်ပါ။
 
-Client ပေါ်မှာ specific certificate ကို trust လုပ်ပြီး HTTPS စစ်နိုင်ပါတယ်။
+Client ကို Certificate File (`server.crt`) သာ လုံခြုံသော Channel ဖြင့် ဖြန့်ဝေပြီး Client က ထောက်ပံ့သော Trust Configuration ကို အသုံးပြုပါ။ Private Key (`server.key`) ကို Client များထံ မပေးပါနှင့်။
+
+HTTPS Service တည်ဆောက်ပြီးနောက် Client က Certificate File ကို ရရှိထားပါက `curl` ဖြင့် အောက်ပါအတိုင်း စစ်နိုင်ပါသည်။
 
 ```bash
 curl --cacert ./server.crt https://api.example.internal/
 ```
 
-DNS record မပြင်ရသေးရင် local test အတွက်:
+Domain ကို မိမိသတ်မှတ်ထားသော Domain Name ဖြင့် အစားထိုးပါ။ Domain က သက်ဆိုင်ရာ Server သို့ Resolve ဖြစ်ရန်နှင့် HTTPS Service Running ဖြစ်ရန် လိုပါသည်။
 
-```bash
-curl --cacert ./server.crt \
-    --resolve api.example.internal:443:192.0.2.10 \
-    https://api.example.internal/
-```
+`curl -k` ကို ယာယီ Troubleshooting အတွက်သာ သုံးသင့်ပါသည်။ Production Application တွင် Certificate Verification ကို Disable မလုပ်ပါနှင့်။ Client အချို့သည် Self-Signed Leaf Certificate ကို Trust Anchor အဖြစ် လက်မခံနိုင်သောကြောင့် Internal CA သုံးရန် လိုအပ်နိုင်ပါသည်။
 
-IP-only certificate အတွက်:
+## 9. ရေရှည်အတွက် အကြံပြုချက်
 
-```bash
-curl --cacert ./server.crt https://192.0.2.20/
-```
+Service များစွာအတွက် Certificate ထုတ်နေရပါက Internal Root CA (လိုအပ်ပါက Intermediate CA ပါဝင်သော PKI) တည်ဆောက်ထားခြင်းက ပိုသင့်တော်ပါသည်။
 
-Expected: Certificate verification error မတက်ဘဲ service ဆီမှ HTTP response ရရမယ်။ HTTP application status က service configuration အပေါ် မူတည်ပါတယ်။
+| Direct Self-Signed | Internal Root CA |
+|---|---|
+| Service တစ်ခုချင်း Self-Signed Certificate ထုတ်ရသည်။ | CA ဖြင့် Service Certificate များ Sign လုပ်နိုင်သည်။ |
+| Certificate တစ်ခုချင်း Trust သတ်မှတ်ရသည်။ | Root CA ကို ယုံကြည်အောင် သတ်မှတ်ထားနိုင်သည်။ |
+| Certificate အသစ်ပြောင်းလျှင် Client Trust ပြန်ပြင်ရန် လိုနိုင်သည်။ | တူညီသော Trusted CA ဖြင့် Sign ထားလျှင် Client Trust ပြန်ပြင်ရန် ပုံမှန်အားဖြင့် မလိုပါ။ |
+| Lab, Testing, Service အနည်းငယ်အတွက် သင့်တော်သည်။ | Enterprise Internal Infrastructure အတွက် ပိုသင့်တော်သည်။ |
 
-`curl -k`, `NODE_TLS_REJECT_UNAUTHORIZED=0` စတဲ့ verification bypass နည်းတွေကို permanent solution အဖြစ် မသုံးပါနဲ့။ Browser / application တချို့မှာ direct self-signed leaf ကို trust လုပ်ဖို့ နည်းလမ်းက ကွာနိုင်ပါတယ်။ Client အများကြီးရှိရင် Internal CA က ပိုစီမံရလွယ်ပါတယ်။
-
-## 8. Renewal / Rotation
-
-Certificate သက်တမ်းတိုးမယ်ဆိုရင် နဂို folder ကို ဖျက်ပြီး ပြန်ထုတ်တာမျိုး မလုပ်ပါနဲ့။ Script က overwrite မလုပ်အောင် ရည်ရွယ်ရေးထားပါတယ်။
-
-1. Script ကို ပြန် run ပါ။
-2. Name အသစ် (ဥပမာ `api-dev-v2`) သတ်မှတ်ပြီး လိုအပ်တဲ့ SAN အတိုင်း ထည့်ပါ။
-3. Certificate အသစ်ရဲ့ validity, SAN, key match နဲ့ fingerprint စစ်ပါ။
-4. Client trust ကို certificate အသစ်အတွက် အရင်ပြင်ပါ (client က လက်ခံနိုင်ရင် old/new နှစ်ခုလုံးကို transition အတွင်း trust ထားပါ)။
-5. Service config မှာ certificate / key path နှစ်ခုလုံးကို အသစ်ပြောင်းပြီး config test နဲ့ reload လုပ်ပါ။
-6. Client HTTPS verification အောင်မြင်မှ certificate အဟောင်းကို trust list ကနေ ဖယ်ပြီး private key အဟောင်းကို retention policy အတိုင်း လုံခြုံစွာ retire လုပ်ပါ။
-
-> Direct self-signed certificate အသစ်ထုတ်တိုင်း client trust ကို ပြန်စီမံရနိုင်ပါတယ်။ Private key ပေါက်ကြားသွားရင် certificate သက်တမ်းမကုန်သေးလည်း key pair အသစ်ထုတ်ပြီး old certificate trust ကို ဖယ်ရှားပါ။
-
-## 9. Troubleshooting
-
-| Error / Symptom | What to check |
-| --- | --- |
-| `Already exists` | Certificate Name အသစ် သုံးပါ။ Overwrite မလုပ်ပါ။ |
-| `Invalid DNS name` | Domain name ပဲထည့်ပါ။ URL, port, wildcard မပါစေရ။ |
-| `bad ip address` | IPv4 / IPv6 syntax စစ်ပါ။ CIDR မပါစေရ။ |
-| `self-signed certificate` | Client မှာ certificate ကို explicit trust ပေးထားမထား စစ်ပါ။ |
-| `hostname mismatch` / `IP address mismatch` | Client URL နဲ့ SAN ကို တိုက်စစ်ပါ။ |
-| `certificate has expired` | Validity နဲ့ system time စစ်ပြီး rotate လုပ်ပါ။ |
-| `Permission denied` | Service user / key ownership စစ်ပါ။ Key ကို world-readable မလုပ်ပါနဲ့။ |
-| `Connection refused` | TLS service, listening port, proxy config နဲ့ firewall စစ်ပါ။ Certificate ထုတ်ရုံနဲ့ port မဖွင့်ပါ။ |
-
-## 10. Security Checklist
-
-- [ ] Service အတွက် သီးခြား certificate နဲ့ private key ရှိတယ်။
-- [ ] DNS / IP SAN တွေ client access နဲ့ ကိုက်ညီတယ်။
-- [ ] Certificate signature, validity နဲ့ private key match စစ်ပြီးပြီ။
-- [ ] Private key ကို root-only သို့မဟုတ် လိုအပ်တဲ့ service identity အတွက်သာ ဖတ်ခွင့်ပေးထားတယ်။
-- [ ] Private key ကို Git, chat, email, shared folder တွေမှာ မတင်ထားဘူး။
-- [ ] Client trust ကို secure channel နဲ့ စီမံထားတယ်။ TLS verification မပိတ်ထားဘူး။
-- [ ] Expiry date နဲ့ renewal process သတ်မှတ်ထားတယ်။
-- [ ] လိုအပ်ရင် encrypted backup / recovery procedure ရှိတယ်။
-
-## 11. References
-
-- [OpenSSL req (3.0)](https://docs.openssl.org/3.0/man1/openssl-req/)
-- [OpenSSL X.509 certificate extensions (3.0)](https://docs.openssl.org/3.0/man5/x509v3_config/)
-- [OpenSSL verify (3.0)](https://docs.openssl.org/3.0/man1/openssl-verify/)
-- [OpenSSL x509 (3.0)](https://docs.openssl.org/3.0/man1/openssl-x509/)
+Certificate ထုတ်ထားခြင်းသာ ဖြစ်ပြီး HTTPS Service၊ Client Trust နှင့် Domain Resolution တို့ကို လိုအပ်သလို နောက်ပိုင်း သီးခြား Configure လုပ်ရပါမည်။
 
 ---
 
-**Daily-use command:** `sudo /usr/local/sbin/create-self-signed-cert`
-
-Certificate တွေများလာရင် Internal PKI / Root CA သို့ ပြောင်းပြီး CA trust တစ်ကြိမ်စီမံထားတဲ့ ပုံစံကို အသုံးပြုဖို့ စဉ်းစားပါ။ ဒီ guide က direct self-signed server certificate ထုတ်တဲ့ reusable workflow ကိုသာ အာရုံစိုက်ထားပါတယ်။
+**နောက်ထပ် Service တစ်ခုအတွက် Certificate ထုတ်လိုပါက Step 3 မှ ပြန်စပါ။** OpenSSL ကို အကြိမ်တိုင်း Install လုပ်ရန် မလိုပါ။
